@@ -23,3 +23,7 @@ npm test
 ```
 
 Technical notes, the output contract and engine usage are in [dist/README.md](dist/README.md).
+
+## License
+
+Linework is licensed under [BSD-3-Clause](LICENSE).
