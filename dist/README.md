@@ -58,11 +58,11 @@ Every motif draws from its own seeded random streams: per row and block in Signa
 
 Confirm the dimensions against your iDraw's usable area. Export individual pen SVGs if your plotting software ignores Inkscape layers. Plot a small proof before an extended run. Set paper background for screen preview only; dark-paper plots require physically contrasting ink.
 
-Routing uses nearest endpoints within each pen layer and may reverse a path. It never joins separate paths or changes line geometry. It is a heuristic; global minimum travel is not guaranteed, and intersections still count as separate paths. When sorting is enabled, the preview figures and travel overlay show the sorted route. Time estimate = draw distance / draw speed + pen-up distance / travel speed + paths × lift delay. Speed defaults are estimates, not iDraw machine settings. Acceleration, homing, pen changes, return-to-home, and controller overhead are omitted.
+Routing uses nearest endpoints within each pen layer and may reverse a path. Each layer starts from the previous layer's actual endpoint rather than teleporting to the origin. It never joins separate paths or changes line geometry. It is a heuristic; global minimum travel is not guaranteed, and intersections still count as separate paths. When sorting is enabled, the preview figures and travel overlay show the sorted route. `metrics(plot).layers` reports each layer's path/point counts, draw distance, travel distance, and start/end positions; total travel includes movement between layers. Time estimate = draw distance / draw speed + pen-up distance / travel speed + paths × lift delay. Speed defaults are estimates, not iDraw machine settings. Acceleration, homing, pen-change hardware, return-to-home, and controller overhead are omitted.
 
 ## Reuse the engine
 
-`engine.mjs` has no browser dependencies and exports `generate`, `prepare`, `metrics`, and `toSVG`:
+`engine.mjs` has no browser dependencies and exports `generate`, `prepare`, `routePaths`, `layerMetrics`, `metrics`, and `toSVG`:
 
 ```js
 import {generate, prepare, toSVG} from './dist/engine.mjs';

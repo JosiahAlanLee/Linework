@@ -862,8 +862,8 @@ export function generate(input = {}) {
   };
 }
 
-/** Local nearest-end routing, indexed by spatial cells, with reversible paths. */
-export function routePaths(paths) {
+/** Local nearest-end routing from the pen's actual position, with reversible paths. */
+export function routePaths(paths, start = [0, 0]) {
   if (paths.length < 2) return paths.map((p) => p.map((x) => [...x]));
   const cell = 12,
     buckets = new Map(),
@@ -889,7 +889,7 @@ export function routePaths(paths) {
     }
   });
   const result = [];
-  let cursor = [0, 0];
+  let cursor = [...start];
   for (let count = 0; count < paths.length; count++) {
     const bx = Math.floor(cursor[0] / cell),
       by = Math.floor(cursor[1] / cell);
@@ -924,6 +924,21 @@ export function routePaths(paths) {
       );
       if (best && bd <= edge) break;
     }
+    // The spatial search is an optimization, not a reason to drop geometry.
+    // Fall back to a complete deterministic scan if its early-exit heuristic
+    // cannot find a candidate (for example, with degenerate coordinates).
+    if (!best) {
+      paths.forEach((p, i) => {
+        if (used[i]) return;
+        for (const [rev, v] of [[false, p[0]], [true, p.at(-1)]]) {
+          const dd = dist(cursor, v);
+          if (dd < bd) {
+            bd = dd;
+            best = { i, rev, v };
+          }
+        }
+      });
+    }
     if (!best) break;
     used[best.i] = 1;
     const p = paths[best.i].map((x) => [...x]);
@@ -935,37 +950,60 @@ export function routePaths(paths) {
 }
 
 export function prepare(plot, optimized = false) {
+  // A real plot does not teleport to the origin between pens. Thread the last
+  // endpoint into the next layer so routing and estimates share that constraint.
+  let cursor = [0, 0];
   return {
     ...plot,
     sorted: optimized,
-    layers: plot.layers.map((l) => ({
-      ...l,
-      paths: optimized ? routePaths(l.paths) : l.paths,
-    })),
+    layers: plot.layers.map((l) => {
+      const paths = optimized ? routePaths(l.paths, cursor) : l.paths;
+      if (paths.length) cursor = [...paths.at(-1).at(-1)];
+      return { ...l, paths };
+    }),
   };
 }
 
-export function metrics(plot) {
-  let draw = 0,
-    travel = 0,
-    count = 0,
-    points = 0;
-  for (const l of plot.layers) {
-    let cursor = [0, 0];
-    for (const p of l.paths) {
-      count++;
+/** Return continuous, per-layer pen-up and pen-down distances in plot order. */
+export function layerMetrics(plot) {
+  let cursor = [0, 0];
+  return plot.layers.map((layer) => {
+    const start = [...cursor];
+    let draw = 0,
+      travel = 0,
+      points = 0;
+    for (const p of layer.paths) {
       points += p.length;
       travel += dist(cursor, p[0]);
       for (let i = 1; i < p.length; i++) draw += dist(p[i - 1], p[i]);
       cursor = p.at(-1);
     }
-  }
+    return {
+      id: layer.id,
+      name: layer.name,
+      count: layer.paths.length,
+      points,
+      draw,
+      travel,
+      start,
+      end: [...cursor],
+    };
+  });
+}
+
+export function metrics(plot) {
+  const layers = layerMetrics(plot);
+  const draw = layers.reduce((sum, layer) => sum + layer.draw, 0);
+  const travel = layers.reduce((sum, layer) => sum + layer.travel, 0);
+  const count = layers.reduce((sum, layer) => sum + layer.count, 0);
+  const points = layers.reduce((sum, layer) => sum + layer.points, 0);
   const o = plot.options;
   return {
     draw,
     travel,
     count,
     points,
+    layers,
     seconds: draw / o.speed + travel / o.travelSpeed + count * o.liftDelay,
   };
 }

@@ -7,6 +7,7 @@ import {
   clipSegment,
   normalize,
   routePaths,
+  layerMetrics,
   simplify,
   MOTIF_NAMES,
 } from "../dist/engine.mjs";
@@ -27,6 +28,11 @@ function withinBounds(p) {
 }
 const solo = (name, extra = {}) => ({ motifs: { [name]: { role: "region" } }, ...extra });
 const pathSet = (plot) => new Set(plot.layers.flatMap((l) => l.paths.map((p) => l.id + JSON.stringify(p))));
+const geometrySet = (plot) => new Set(plot.layers.flatMap((l) => l.paths.map((p) => {
+  const forward = JSON.stringify(p);
+  const reverse = JSON.stringify([...p].reverse());
+  return l.id + (forward < reverse ? forward : reverse);
+})));
 
 // Clipping
 assert.deepEqual(clipSegment([-5, 5], [15, 5], [0, 0, 10, 10]), [
@@ -77,6 +83,7 @@ for (const mode of MOTIF_NAMES) {
     mb = metrics(sorted);
   assert.equal(ma.count, mb.count);
   assert.equal(ma.points, mb.points);
+  assert.deepEqual(geometrySet(sorted), geometrySet(a), "Routing preserves every layer's geometry");
   assert.ok(Math.abs(ma.draw - mb.draw) < 1e-7);
   assert.ok(mb.travel <= ma.travel, "Routing must reduce travel");
   console.log(
@@ -273,6 +280,51 @@ assert.deepEqual(route[1], [
   [2, 0],
   [3, 0],
 ]);
+// Layer-aware routing starts at the previous layer's actual endpoint.
+const nearby = [
+  [[10, 0], [11, 0]],
+  [[0, 0], [1, 0]],
+];
+assert.deepEqual(routePaths(nearby, [10, 0])[0], nearby[0]);
+const layerPlot = {
+  options: { speed: 10, travelSpeed: 20, liftDelay: 0.5 },
+  layers: [
+    { id: "pen-1", name: "One", paths: [[[0, 0], [10, 0]]] },
+    { id: "pen-2", name: "Two", paths: [[[0, 0], [1, 0]], [[10, 0], [11, 0]]] },
+  ],
+};
+const layeredRoute = prepare(layerPlot, true);
+assert.deepEqual(layeredRoute.layers[1].paths[0], [[10, 0], [11, 0]]);
+for (let i = 0; i < layerPlot.layers.length; i++) {
+  const before = layerPlot.layers[i].paths;
+  const after = layeredRoute.layers[i].paths;
+  assert.equal(after.length, before.length, "Routing cannot drop or join paths");
+  assert.ok(
+    after.every((p) => {
+      const forward = JSON.stringify(p);
+      const reverse = JSON.stringify([...p].reverse());
+      return before.some((q) => JSON.stringify(q) === forward || JSON.stringify(q) === reverse);
+    }),
+    "Routing may reverse paths but cannot change their geometry",
+  );
+}
+
+// Travel includes pen changes instead of resetting to the origin per layer.
+const continuousPlot = {
+  options: { speed: 10, travelSpeed: 20, liftDelay: 0.5 },
+  layers: [
+    { id: "a", name: "A", paths: [[[0, 0], [10, 0]]] },
+    { id: "b", name: "B", paths: [[[20, 0], [20, 10]]] },
+  ],
+};
+const continuous = metrics(continuousPlot);
+assert.equal(continuous.draw, 20);
+assert.equal(continuous.travel, 10);
+assert.equal(continuous.seconds, 2 + 0.5 + 1);
+assert.deepEqual(layerMetrics(continuousPlot).map((l) => l.travel), [0, 10]);
+assert.deepEqual(continuous.layers.map((l) => l.id), ["a", "b"]);
+assert.deepEqual(continuous.layers[1].start, [10, 0]);
+
 console.log(
-  "All geometry, clipping, determinism, blending, stability, diagram, routing, and SVG export checks passed.",
+  "All geometry, clipping, determinism, blending, stability, diagram, layer-aware routing, metrics, and SVG export checks passed.",
 );
