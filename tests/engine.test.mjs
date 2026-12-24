@@ -28,11 +28,18 @@ function withinBounds(p) {
 }
 const solo = (name, extra = {}) => ({ motifs: { [name]: { role: "region" } }, ...extra });
 const pathSet = (plot) => new Set(plot.layers.flatMap((l) => l.paths.map((p) => l.id + JSON.stringify(p))));
-const geometrySet = (plot) => new Set(plot.layers.flatMap((l) => l.paths.map((p) => {
-  const forward = JSON.stringify(p);
-  const reverse = JSON.stringify([...p].reverse());
-  return l.id + (forward < reverse ? forward : reverse);
-})));
+const segmentSet = (plot) =>
+  plot.layers.map((layer) =>
+    layer.paths
+      .flatMap((path) =>
+        path.slice(1).map((end, i) => {
+          const a = path[i].map((v) => v.toFixed(3)).join(" "),
+            b = end.map((v) => v.toFixed(3)).join(" ");
+          return a < b ? a + " / " + b : b + " / " + a;
+        }),
+      )
+      .sort(),
+  );
 
 // Clipping
 assert.deepEqual(clipSegment([-5, 5], [15, 5], [0, 0, 10, 10]), [
@@ -81,9 +88,9 @@ for (const mode of MOTIF_NAMES) {
   const sorted = prepare(a, true),
     ma = metrics(a),
     mb = metrics(sorted);
-  assert.equal(ma.count, mb.count);
-  assert.equal(ma.points, mb.points);
-  assert.deepEqual(geometrySet(sorted), geometrySet(a), "Routing preserves every layer's geometry");
+  assert.ok(mb.count <= ma.count);
+  assert.equal(ma.points - mb.points, ma.count - mb.count, "Each join shares exactly one point");
+  assert.deepEqual(segmentSet(sorted), segmentSet(a), "Routing preserves every layer's line segments");
   assert.ok(Math.abs(ma.draw - mb.draw) < 1e-7);
   assert.ok(mb.travel <= ma.travel, "Routing must reduce travel");
   console.log(
@@ -261,6 +268,50 @@ assert.ok(toSVG(generate(normalized)).includes("&lt;script&gt;&amp;&quot;"));
   assert.equal(generate({ diagram: { text: "" } }).diagram, null);
 }
 
+// Sorting draws straight through paths that touch end to end, in either direction, and nothing else.
+{
+  const plot = {
+      options: { speed: 40, travelSpeed: 100, liftDelay: 0.35 },
+      layers: [
+        {
+          id: "pen-1",
+          name: "One",
+          paths: [
+            [[0, 0], [10, 0]],
+            [[50, 0], [50, 9]],
+            [[20, 0], [10, 0]],
+            [[20, 0.01], [30, 0]],
+          ],
+        },
+        { id: "pen-2", name: "Two", paths: [[[50, 9], [60, 9]]] },
+      ],
+    },
+    before = JSON.stringify(plot),
+    [one, two] = prepare(plot, true).layers;
+  assert.deepEqual(one.paths, [
+    [[0, 0], [10, 0], [20, 0]],
+    [[20, 0.01], [30, 0]],
+    [[50, 0], [50, 9]],
+  ]);
+  assert.equal(two.paths.length, 1, "A different pen always lifts");
+  assert.equal(JSON.stringify(plot), before, "The input plot is left alone");
+}
+
+// Growth is mostly branches that start on their parent: sorting should save many lifts.
+{
+  const raw = generate({ seed: "lifts", motifs: { growth: { role: "region", amount: 100 } } }),
+    sorted = prepare(raw, true);
+  assert.ok(metrics(sorted).count < metrics(raw).count * 0.85);
+  assert.deepEqual(prepare(raw, true), sorted, "Routing is deterministic");
+}
+
+// Nearest-end routing alone walks right past the stragglers and has to come back for them.
+{
+  const paths = [0, 1, -1.5, 4, -7, 15].map((x) => [[x, 0], [x, 0.1]]),
+    travel = (r) => r.reduce((t, p, i) => t + Math.hypot(p[0][0] - (i ? r[i - 1].at(-1)[0] : 0), 0), 0);
+  assert.equal(travel(routePaths(paths)), 29, "Out to -7, then across to 15");
+}
+
 const route = routePaths([
   [
     [0, 0],
@@ -298,7 +349,7 @@ assert.deepEqual(layeredRoute.layers[1].paths[0], [[10, 0], [11, 0]]);
 for (let i = 0; i < layerPlot.layers.length; i++) {
   const before = layerPlot.layers[i].paths;
   const after = layeredRoute.layers[i].paths;
-  assert.equal(after.length, before.length, "Routing cannot drop or join paths");
+  assert.equal(after.length, before.length, "Routing cannot drop paths, or join ones that do not touch");
   assert.ok(
     after.every((p) => {
       const forward = JSON.stringify(p);

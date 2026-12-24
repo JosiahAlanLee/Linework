@@ -863,7 +863,7 @@ export function generate(input = {}) {
 }
 
 /** Local nearest-end routing from the pen's actual position, with reversible paths. */
-export function routePaths(paths, start = [0, 0]) {
+function nearestRoute(paths, start) {
   if (paths.length < 2) return paths.map((p) => p.map((x) => [...x]));
   const cell = 12,
     buckets = new Map(),
@@ -949,15 +949,212 @@ export function routePaths(paths, start = [0, 0]) {
   return result;
 }
 
+// Ends this close (mm) are one point in the SVG, so the pen can stay down.
+const TOUCH = 0.001;
+
+/**
+ * Shorten a route by 2-opt and Or-opt moves over near neighbours, with the start
+ * fixed and the end free. Nearest-end routing leaves stragglers behind and pays
+ * for them with long jumps at the end; this undoes those. Paths are only
+ * reordered and reversed. `lift` is what raising the pen costs, in mm of travel:
+ * it makes the route seek out paths that carry on where the last one stopped.
+ * Deterministic: it is bounded by work, never by time.
+ */
+function improveRoute(route, start, lift) {
+  const n = route.length;
+  if (n < 3) return route;
+  // Stop k of the tour is path order[k], entered at end 2p + flip[k] and left at
+  // the other end. Ends are flat arrays: this loop runs millions of times.
+  const ex = new Float64Array(2 * n),
+    ey = new Float64Array(2 * n);
+  route.forEach((p, i) => {
+    [ex[2 * i], ey[2 * i]] = p[0];
+    [ex[2 * i + 1], ey[2 * i + 1]] = p.at(-1);
+  });
+  const order = Int32Array.from({ length: n }, (_, i) => i),
+    at = Int32Array.from(order),
+    flip = new Uint8Array(n);
+  const entry = (k) => 2 * order[k] + flip[k],
+    exit = (k) => 2 * order[k] + 1 - flip[k],
+    gap = (a, b) => Math.hypot(ex[a] - ex[b], ey[a] - ey[b]),
+    // Cost of going from end a to end b with the pen up, or down if they touch.
+    link = (a, b) => {
+      const d = gap(a, b);
+      return d <= TOUCH ? d : d + lift;
+    },
+    // Travel into stop k from the end `from` (-1 is the pen's starting point).
+    hop = (from, to) => (from < 0 ? Math.hypot(ex[to] - start[0], ey[to] - start[1]) + lift : link(from, to)),
+    leaving = (k) => (k < 0 ? -1 : exit(k));
+
+  // The nearest ends of other paths, from a grid with about two ends per cell.
+  const K = 8;
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity;
+  for (let e = 0; e < 2 * n; e++) {
+    x0 = Math.min(x0, ex[e]);
+    x1 = Math.max(x1, ex[e]);
+    y0 = Math.min(y0, ey[e]);
+    y1 = Math.max(y1, ey[e]);
+  }
+  const cell = Math.max(1e-6, Math.sqrt(((x1 - x0 + 1e-6) * (y1 - y0 + 1e-6)) / n), (x1 - x0) / 1000, (y1 - y0) / 1000),
+    cols = Math.floor((x1 - x0) / cell) + 1,
+    rows = Math.floor((y1 - y0) / cell) + 1,
+    cells = new Map(),
+    cx = (e) => Math.floor((ex[e] - x0) / cell),
+    cy = (e) => Math.floor((ey[e] - y0) / cell);
+  for (let e = 0; e < 2 * n; e++) {
+    const key = cy(e) * cols + cx(e);
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(e);
+  }
+  const near = new Int32Array(2 * n * K).fill(-1);
+  for (let e = 0; e < 2 * n; e++) {
+    let found = [];
+    for (let r = 1; r <= 4 && found.length < K; r++) {
+      found = [];
+      for (let y = Math.max(0, cy(e) - r); y <= Math.min(rows - 1, cy(e) + r); y++)
+        for (let x = Math.max(0, cx(e) - r); x <= Math.min(cols - 1, cx(e) + r); x++)
+          for (const o of cells.get(y * cols + x) || []) if (o >> 1 !== e >> 1) found.push(o);
+    }
+    found.sort((a, b) => gap(e, a) - gap(e, b) || a - b);
+    for (let i = 0; i < Math.min(K, found.length); i++) near[e * K + i] = found[i];
+  }
+
+  const set = (k, path, f) => {
+    order[k] = path;
+    flip[k] = f;
+    at[path] = k;
+  };
+  // Draw stops i..j backwards: each path turns round and so does their order.
+  const reverse = (i, j) => {
+    for (; i < j; i++, j--) {
+      const p = order[i],
+        f = flip[i];
+      set(i, order[j], flip[j] ^ 1);
+      set(j, p, f ^ 1);
+    }
+    if (i === j) flip[i] ^= 1;
+  };
+  const EPS = 1e-7,
+    REACH = 30000; // longest stretch one move may rewrite
+  const reverseGain = (i, j) => {
+    if (i > j || j - i > REACH) return 0;
+    const from = leaving(i - 1);
+    let gain = hop(from, entry(i)) - hop(from, exit(j));
+    if (j + 1 < n) gain += link(exit(j), entry(j + 1)) - link(entry(i), entry(j + 1));
+    return gain;
+  };
+  // Lift stops i..j out and put them between stops t and t + 1.
+  const moveGain = (i, j, t, turned) => {
+    const from = leaving(i - 1),
+      a = turned ? exit(j) : entry(i),
+      b = turned ? entry(i) : exit(j),
+      before = leaving(t);
+    let gain = hop(from, entry(i)) - hop(before, a);
+    if (j + 1 < n) gain += link(exit(j), entry(j + 1)) - hop(from, entry(j + 1));
+    if (t + 1 < n) gain += hop(before, entry(t + 1)) - link(b, entry(t + 1));
+    return gain;
+  };
+  const move = (i, j, t, turned) => {
+    if (turned) reverse(i, j);
+    // Swapping two neighbouring stretches is three reversals.
+    const [a, b, c] = t > j ? [i, j, t] : [t + 1, i - 1, j];
+    reverse(a, b);
+    reverse(b + 1, c);
+    reverse(a, c);
+  };
+
+  // Work through a queue of paths; a path rejoins when a gap beside it changes.
+  const queue = Array.from(order),
+    queued = new Uint8Array(n).fill(1),
+    wake = (k) => {
+      if (k < 0 || k >= n || queued[order[k]]) return;
+      queued[order[k]] = 1;
+      queue.push(order[k]);
+    };
+  const tryPath = (path) => {
+    const k = at[path];
+    // Reversals that bring a near end next to this path, on either side of it.
+    for (let i = 0; i < K; i++) {
+      const o = near[exit(k) * K + i];
+      if (o < 0) break;
+      const m = at[o >> 1];
+      // Leave k straight into `o`: reverse k + 1..m when `o` is m's exit, m + 1..k when it is m's exit behind.
+      if (m > k && o === exit(m) && reverseGain(k + 1, m) > EPS) return ["r", k + 1, m];
+      if (m < k && o === entry(m) && reverseGain(m, k) > EPS) return ["r", m, k];
+    }
+    for (let i = 0; i < K; i++) {
+      const o = near[entry(k) * K + i];
+      if (o < 0) break;
+      const m = at[o >> 1];
+      if (m < k && o === exit(m)) continue; // already forwards; moves below handle it
+      if (m > k && o === entry(m) && reverseGain(k, m - 1) > EPS) return ["r", k, m - 1];
+    }
+    if (reverseGain(k, n - 1) > EPS) return ["r", k, n - 1]; // the end of the route is free
+    // Move a short run starting or ending here next to a near end.
+    for (let len = 1; len <= 3; len++)
+      for (const [i, j] of len === 1 ? [[k, k]] : [[k, k + len - 1], [k - len + 1, k]]) {
+        if (i < 0 || j >= n) continue;
+        for (const e of [entry(i), exit(j)])
+          for (let q = 0; q < K; q++) {
+            const o = near[e * K + q];
+            if (o < 0) break;
+            const m = at[o >> 1];
+            if (m >= i && m <= j) continue;
+            const t = o === exit(m) ? m : m - 1; // after m, or before it
+            if ((t >= i - 1 && t <= j) || Math.abs(t - i) > REACH) continue;
+            for (const turned of [false, true]) if (moveGain(i, j, t, turned) > EPS) return ["m", i, j, t, turned];
+          }
+      }
+    return null;
+  };
+  let moves = 40 * n + 1000;
+  for (let head = 0; head < queue.length && moves > 0; head++) {
+    const path = queue[head];
+    queued[path] = 0;
+    for (let found; moves > 0 && (found = tryPath(path)); moves--) {
+      const [kind, i, j, t, turned] = found;
+      const ends = kind === "r" ? [i - 1, i, j, j + 1] : [i - 1, i, j, j + 1, t, t + 1];
+      ends.forEach(wake);
+      if (kind === "r") reverse(i, j);
+      else move(i, j, t, turned);
+      ends.forEach(wake);
+    }
+  }
+  return Array.from(order, (p, k) => (flip[k] ? route[p].reverse() : route[p]));
+}
+
+/**
+ * Order and direct paths for little pen-up time from the pen's actual position.
+ * `lift` is the cost of raising the pen, in mm of travel.
+ */
+export function routePaths(paths, start = [0, 0], lift = 0) {
+  return improveRoute(nearestRoute(paths, start), start, lift);
+}
+
+/** Draw straight through wherever a path starts at the point the last one ended. */
+function joinPaths(paths) {
+  const out = [];
+  for (const p of paths) {
+    const last = out.at(-1);
+    if (last && dist(last.at(-1), p[0]) <= TOUCH) for (let i = 1; i < p.length; i++) last.push(p[i]);
+    else out.push(p);
+  }
+  return out;
+}
+
 export function prepare(plot, optimized = false) {
   // A real plot does not teleport to the origin between pens. Thread the last
   // endpoint into the next layer so routing and estimates share that constraint.
   let cursor = [0, 0];
+  const lift = plot.options.liftDelay * plot.options.travelSpeed;
   return {
     ...plot,
     sorted: optimized,
     layers: plot.layers.map((l) => {
-      const paths = optimized ? routePaths(l.paths, cursor) : l.paths;
+      const paths = optimized ? joinPaths(routePaths(l.paths, cursor, lift)) : l.paths;
       if (paths.length) cursor = [...paths.at(-1).at(-1)];
       return { ...l, paths };
     }),
