@@ -7,6 +7,10 @@ self.onmessage = ({ data }) => {
       const raw = generate(data.options),
         plot = prepare(raw, raw.options.optimize);
       self.postMessage({ id: data.id, plot });
+    } else if (data.kind === "sheet") {
+      // Contact-sheet tiles are only looked at, so they skip the sorting.
+      const { options, layers } = generate(data.options);
+      self.postMessage({ id: data.id, plot: { options, layers } });
     } else {
       const plot = prepare(data.plot, data.optimize),
         stat = metrics(plot),

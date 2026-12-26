@@ -411,11 +411,9 @@ function fit() {
   $("zoomValue").textContent = Math.round(zoom * 100) + "%";
 }
 
-function draw() {
-  if (!plot) return;
-  const o = plot.options,
-    c = $("canvas"),
-    scale = Math.min(2400 / o.width, 2400 / o.height);
+/** Paint the paper and every shown layer on a canvas, `size` pixels on its long side. */
+function paint(c, { options: o, layers }, shown, size) {
+  const scale = Math.min(size / o.width, size / o.height);
   c.width = Math.round(o.width * scale);
   c.height = Math.round(o.height * scale);
   const ctx = c.getContext("2d");
@@ -425,8 +423,8 @@ function draw() {
   ctx.lineWidth = o.pen;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  for (const l of plot.layers) {
-    if (!visible.has(l.id)) continue;
+  for (const l of layers) {
+    if (!shown(l.id)) continue;
     ctx.strokeStyle = l.color;
     ctx.beginPath();
     for (const p of l.paths) {
@@ -435,6 +433,14 @@ function draw() {
     }
     ctx.stroke();
   }
+  return ctx;
+}
+
+function draw() {
+  if (!plot) return;
+  const o = plot.options,
+    c = $("canvas"),
+    ctx = paint(c, plot, (id) => visible.has(id), 2400);
   if ($("showTravel").checked) {
     ctx.strokeStyle = "#ba3970aa";
     ctx.lineWidth = 0.12;
@@ -483,6 +489,7 @@ function buildLayers() {
     input.addEventListener("change", () => {
       input.checked ? visible.add(l.id) : visible.delete(l.id);
       draw();
+      syncSheet();
     });
     $("layers").append(label);
   }
@@ -498,6 +505,9 @@ function onGenerated(result) {
   plot = result.plot;
   buildLayers();
   draw();
+  // A seed being typed counts once it is finished, not letter by letter.
+  if (document.activeElement !== $("seed")) rememberSeed(plot.options.seed);
+  syncSheet();
   showDiagramErrors(plot.diagram?.errors || []);
   const mode = plot.options.mode;
   $("status").textContent = plot.limited
@@ -570,6 +580,125 @@ function fallbackGenerate(message) {
     onGenerated({ id: message.id, plot: prepare(raw, raw.options.optimize) });
   } catch (e) {
     onGenerated({ id: message.id, error: e.message });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Seeds: the way back, and a contact sheet of alternatives
+
+const SHEET_SIZE = 8;
+let seedHistory = [], // seeds that were drawn, oldest first, ending with the current one
+  sheet = null; // { key, tiles, workers } of the contact sheet on show
+
+const newSeed = () =>
+  "LW-" +
+  Math.floor(Math.random() * 0xffffff)
+    .toString(16)
+    .toUpperCase();
+
+function rememberSeed(seed) {
+  if (seedHistory.at(-1) !== seed) seedHistory = [...seedHistory, seed].slice(-100);
+  $("previousSeed").disabled = seedHistory.length < 2;
+}
+
+function useSeed(seed) {
+  $("seed").value = seed;
+  requestGenerate(0);
+}
+
+const hiddenPens = () => (plot ? plot.layers.map((l) => l.id).filter((id) => !visible.has(id)) : []);
+
+/** Everything that shapes a drawing apart from its seed. A sheet is out of date when this changes. */
+function sheetKey(options) {
+  const { seed, speed, travelSpeed, liftDelay, optimize, ...rest } = normalize(options);
+  return JSON.stringify([rest, hiddenPens()]);
+}
+
+function syncSheet() {
+  if (!sheet) return;
+  const stale = sheet.key !== sheetKey(state);
+  $("sheet").classList.toggle("stale", stale);
+  $("sheetHint").textContent = stale
+    ? "The settings have changed since this sheet was drawn. Draw it again to see them."
+    : "Click a drawing to use its seed. The first one is where you started.";
+  for (const { button, seed, ready } of sheet.tiles) {
+    button.disabled = stale || !ready;
+    button.setAttribute("aria-pressed", !stale && seed === state.seed);
+  }
+}
+
+function drawSheet() {
+  sheet?.workers.forEach((w) => w.terminate());
+  readControls();
+  const options = structuredClone(state),
+    hidden = hiddenPens(),
+    tiles = [state.seed, ...Array.from({ length: SHEET_SIZE }, newSeed)].map((seed) => {
+      const button = document.createElement("button"),
+        canvas = document.createElement("canvas"),
+        caption = document.createElement("span");
+      canvas.style.aspectRatio = `${options.width} / ${options.height}`;
+      canvas.style.background = options.background;
+      caption.textContent = seed;
+      button.setAttribute("aria-label", "Use seed " + seed);
+      button.append(canvas, caption);
+      button.addEventListener("click", () => useSeed(seed));
+      return { seed, button, canvas, ready: false };
+    }),
+    current = { key: sheetKey(options), tiles, workers: [] };
+  sheet = current;
+  $("sheet").replaceChildren(...tiles.map((t) => t.button));
+  $("sheet").hidden = false;
+  $("drawSheet").textContent = "Draw eight more";
+  syncSheet();
+
+  const show = (tile, result) => {
+    if (sheet !== current) return;
+    if (result.error) tile.button.title = result.error;
+    else {
+      paint(tile.canvas, result.plot, (id) => !hidden.includes(id), 640);
+      tile.ready = true;
+    }
+    syncSheet();
+  };
+  const waiting = tiles.map((_, i) => i),
+    message = (i) => ({ kind: "sheet", id: i, options: { ...options, seed: tiles[i].seed } }),
+    here = () => {
+      // No module workers: draw on this thread, one tile at a time so the page stays usable.
+      const i = waiting.shift();
+      if (i === undefined || sheet !== current) return;
+      try {
+        show(tiles[i], { plot: generate(message(i).options) });
+      } catch (e) {
+        show(tiles[i], { error: e.message });
+      }
+      setTimeout(here);
+    };
+  const helpers = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+  for (let n = 0; n < helpers; n++) {
+    let w,
+      busy = null;
+    const next = () => {
+      busy = waiting.length ? waiting.shift() : null;
+      if (busy === null) w.terminate();
+      else w.postMessage(message(busy));
+    };
+    try {
+      w = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
+    } catch {
+      here();
+      return;
+    }
+    current.workers.push(w);
+    w.onmessage = ({ data }) => {
+      show(tiles[data.id], data);
+      next();
+    };
+    w.onerror = () => {
+      w.terminate();
+      if (busy !== null) waiting.push(busy);
+      here();
+    };
+    next();
   }
 }
 
@@ -802,15 +931,14 @@ $("orientation").addEventListener("change", () => {
     requestGenerate();
   } else setPaper();
 });
-$("newSeed").addEventListener("click", () => {
-  state.seed =
-    "LW-" +
-    Math.floor(Math.random() * 0xffffff)
-      .toString(16)
-      .toUpperCase();
-  $("seed").value = state.seed;
-  requestGenerate();
+$("newSeed").addEventListener("click", () => useSeed(newSeed()));
+$("seed").addEventListener("change", () => rememberSeed(state.seed));
+$("previousSeed").addEventListener("click", () => {
+  if (seedHistory.length < 2) return;
+  seedHistory.pop();
+  useSeed(seedHistory.at(-1));
 });
+$("drawSheet").addEventListener("click", drawSheet);
 $("showTravel").addEventListener("change", draw);
 $("zoomIn").addEventListener("click", () => {
   zoom = Math.min(3, zoom + 0.25);

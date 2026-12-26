@@ -554,6 +554,40 @@ canvas {
 .preset-heading .hint {
   font-size: 10px;
 }
+.sheet-section {
+  margin-bottom: 34px;
+}
+.sheet {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+  margin-top: 15px;
+}
+.sheet button {
+  padding: 0;
+  overflow: hidden;
+  border-color: #485343;
+  border-radius: 3px;
+}
+.sheet button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.sheet.stale {
+  opacity: 0.35;
+}
+.sheet canvas {
+  display: block;
+  width: 100%;
+}
+.sheet button > span {
+  display: block;
+  padding: 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: monospace;
+  font-size: 10px;
+  color: #97aa8e;
+}
 .presets {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -772,6 +806,10 @@ button.busy {
   .metrics span {
     font-size: 7px;
     letter-spacing: 0.4px;
+  }
+  .sheet {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 9px;
   }
   .presets {
     gap: 9px;

@@ -50,6 +50,10 @@ Each motif is **Off**, a **Region** or an **Overlay**.
 - Ribbons, signal and wire are generated over the whole page, then masked. Masked fragments shorter than 1 mm are dropped, so transitions do not produce pen-lift confetti. Growth is not masked: it only grows where its region allows, so branches end naturally at region edges.
 - Each motif has a pen setting. "All pens" keeps the motif's own colour scheme; choosing a pen sends the whole motif to that layer, so it can be plotted as its own pass.
 
+## Contact sheet
+
+**Draw eight other seeds** shows the current settings under eight random seeds beside the current one. Click a drawing to use its seed. When a setting changes, the sheet fades until it is drawn again. The arrow beside the seed box steps back through the seeds drawn since the page was opened.
+
 ## Reproducibility
 
 Every motif draws from its own seeded random streams: per row and block in Signal bands, per station in Wire structures. Raising density in Signal bands only adds bars to the existing layout. Spacing changes keep the same blocks and stations. Blend settings change only the masks, not the underlying motif geometry. Flow ribbons uses the same stream as version 0.1, so ribbon seeds from 0.1 reproduce (to within 0.01 mm, from simplification). Signal and wire seeds from 0.1 produce different layouts.

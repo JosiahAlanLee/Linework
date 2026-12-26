@@ -22,7 +22,7 @@
     <div class="section-label"><span>01 / COMPOSITION</span><span class="tiny">SEEDED</span></div>
     <div id="motifs" class="motifs" aria-label="Motifs"></div>
     <p id="modeDescription" class="hint"></p>
-    <div class="seed-row"><label for="seed">Seed</label><input id="seed" value="AL-184" maxlength="80" spellcheck="false"><button id="newSeed" aria-label="Randomize seed" title="New seed">↻</button></div>
+    <div class="seed-row"><label for="seed">Seed</label><input id="seed" value="AL-184" maxlength="80" spellcheck="false"><button id="previousSeed" aria-label="Previous seed" title="Back to the previous seed" disabled>←</button><button id="newSeed" aria-label="Randomize seed" title="New seed">↻</button></div>
   </section>
 
   <section id="blendSection">
@@ -112,6 +112,11 @@
     <div><span id="travelLabel">TRAVEL / SORTED</span><strong id="travelLength">—</strong></div>
     <div><span id="timeLabel">ESTIMATED / SORTED</span><strong id="timeEstimate">—</strong></div>
   </div>
+  <section class="sheet-section">
+    <div class="preset-heading"><span class="eyebrow">CONTACT SHEET</span><button id="drawSheet" class="small-button">Draw eight other seeds</button></div>
+    <p id="sheetHint" class="hint">See the current settings with eight other seeds side by side, and click one to use it.</p>
+    <div id="sheet" class="sheet" hidden></div>
+  </section>
   <section class="preset-section">
     <div class="preset-heading"><span class="eyebrow">START FROM A STUDY</span><span class="hint">Single motifs, blends and a diagram</span></div>
     <div class="presets">
